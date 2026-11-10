@@ -14,13 +14,20 @@ default = ["opengl", "default_fonts"]
 opengl = ["egui-baseview/opengl"]
 default_fonts = ["egui-baseview/default_fonts"]
 rayon = ["egui-baseview/rayon"]
+## Takes the keyboard focus for the window when egui has an event or edits text, so the window
+## gets the keys in hosts that keep the focus, e.g. FL Studio on Windows.
+## See https://github.com/BillyDM/egui-baseview/issues/20
+keyboard_focus_workaround = ["egui-baseview/keyboard_focus_workaround"]
 
 [dependencies]
 nih_plug = { path = "..", default-features = false }
 raw-window-handle = "0.5"
-baseview = { git = "https://github.com/RustAudio/baseview.git", rev = "9a0b42c09d712777b2edb4c5e0cb6baf21e988f0" }
+baseview = { git = "https://github.com/RustAudio/baseview.git", rev = "237d323c729f3aa99476ba3efa50129c5e86cad3" }
 crossbeam = "0.8"
-egui-baseview = { git = "https://github.com/BillyDM/egui-baseview.git", rev = "ec70c3fe6b2f070dcacbc22924431edbe24bd1c0" }
+# The head of egui-baseview's branch egui_31, which keeps egui 0.31: keys egui doesn't use go to
+# the host, and the keyboard focus workaround. Its logging goes through tracing, as its feature
+# nih_log would pull in upstream's nih_plug.
+egui-baseview = { git = "https://github.com/BillyDM/egui-baseview.git", rev = "ceab8d088dbd96ab442b1a44f6a27ad74b1351ca", default-features = false, features = ["tracing"] }
 parking_lot = "0.12"
 # To make the state persistable
 serde = { version = "1.0", features = ["derive"] }
