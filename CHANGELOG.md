@@ -10,6 +10,15 @@ Since there is no stable release yet, the changes are organized per day in
 reverse chronological order. The main purpose of this document in its current
 state is to list breaking changes.
 
+## [2026-12-05]
+
+### Fixed
+
+- A plugin whose editor keeps the `AsyncExecutor` passed to `Plugin::editor()`
+  is dropped again. The executor held a strong reference to the wrapper, which
+  owns the editor, so the plugin instance and the background thread were never
+  freed, and hosts on Windows could crash when they unloaded the library.
+
 ## [2025-02-23]
 
 ### Breaking changes

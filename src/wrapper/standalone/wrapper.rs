@@ -263,18 +263,34 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
             .plugin
             .lock()
             .editor(AsyncExecutor {
+                // The editor that keeps this executor is owned by the wrapper, so these closures
+                // may only hold weak references to it. Strong ones would form a cycle: the
+                // wrapper, and with it the plugin and the background thread, would never be
+                // dropped, and a host that then unloads the library would crash.
                 execute_background: Arc::new({
-                    let wrapper = wrapper.clone();
+                    let wrapper = Arc::downgrade(&wrapper);
 
                     move |task| {
+                        let Some(wrapper) = wrapper.upgrade() else {
+                            nih_debug_assert_failure!(
+                                "A background task was posted after the plugin was dropped"
+                            );
+                            return;
+                        };
                         let task_posted = wrapper.schedule_background(Task::PluginTask(task));
                         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
                     }
                 }),
                 execute_gui: Arc::new({
-                    let wrapper = wrapper.clone();
+                    let wrapper = Arc::downgrade(&wrapper);
 
                     move |task| {
+                        let Some(wrapper) = wrapper.upgrade() else {
+                            nih_debug_assert_failure!(
+                                "A GUI task was posted after the plugin was dropped"
+                            );
+                            return;
+                        };
                         let task_posted = wrapper.schedule_gui(Task::PluginTask(task));
                         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
                     }
