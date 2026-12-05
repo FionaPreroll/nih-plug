@@ -3,6 +3,8 @@
 
 pub mod clap;
 pub(crate) mod state;
+#[cfg(all(test, feature = "editor"))]
+pub(crate) mod test_plugin;
 pub(crate) mod util;
 
 #[cfg(feature = "standalone")]

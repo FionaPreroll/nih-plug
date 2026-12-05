@@ -243,11 +243,19 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
             *wrapper.editor.borrow_mut() = wrapper
                 .plugin
                 .lock()
+                // The editor that keeps this executor is owned by the wrapper, so these closures
+                // may only hold weak references to it, as in the CLAP and VST3 wrappers. Strong
+                // ones would form a cycle that keeps the wrapper, the plugin and the background
+                // thread alive for good.
                 .editor(nice_plug_core::context::gui::AsyncExecutor::new(
                     Arc::new({
-                        let wrapper = wrapper.clone();
-
+                        let wrapper = Arc::downgrade(&wrapper);
                         move |task| {
+                            let wrapper = match wrapper.upgrade() {
+                                Some(wrapper) => wrapper,
+                                None => return,
+                            };
+
                             let task_posted = wrapper.schedule_background(Task::PluginTask(task));
                             crate::nice_debug_assert!(
                                 task_posted,
@@ -256,9 +264,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                         }
                     }),
                     Arc::new({
-                        let wrapper = wrapper.clone();
-
+                        let wrapper = Arc::downgrade(&wrapper);
                         move |task| {
+                            let wrapper = match wrapper.upgrade() {
+                                Some(wrapper) => wrapper,
+                                None => return,
+                            };
+
                             let task_posted = wrapper.schedule_gui(Task::PluginTask(task));
                             crate::nice_debug_assert!(
                                 task_posted,
@@ -652,5 +664,35 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
         }
 
         success
+    }
+}
+
+#[cfg(all(test, feature = "editor"))]
+mod tests {
+    use std::sync::Arc;
+
+    use clap::Parser;
+
+    use super::Wrapper;
+    use crate::wrapper::standalone::backend::Dummy;
+    use crate::wrapper::standalone::config::WrapperConfig;
+    use crate::wrapper::test_plugin::{DROPPED, KeepsExecutor};
+
+    #[test]
+    fn an_editor_that_keeps_the_async_executor_does_not_keep_the_wrapper_alive() {
+        let config = WrapperConfig::parse_from(["test", "--backend", "dummy"]);
+        let backend = Dummy::new::<KeepsExecutor>(config.clone());
+        let wrapper = match Wrapper::<KeepsExecutor, Dummy>::new(backend, config) {
+            Ok(wrapper) => wrapper,
+            Err(_) => panic!("the wrapper could not be created"),
+        };
+        let weak = Arc::downgrade(&wrapper);
+        drop(wrapper);
+
+        assert!(weak.upgrade().is_none(), "the wrapper was not dropped");
+        assert!(
+            DROPPED.with(|dropped| dropped.get()),
+            "the plugin was not dropped"
+        );
     }
 }

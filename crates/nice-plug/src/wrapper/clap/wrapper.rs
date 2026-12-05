@@ -3548,3 +3548,41 @@ unsafe fn query_host_extension<T>(
         None
     }
 }
+
+#[cfg(all(test, feature = "editor"))]
+mod tests {
+    use std::sync::Arc;
+
+    use clap_sys::host::clap_host;
+    use clap_sys::version::CLAP_VERSION;
+
+    use super::Wrapper;
+    use crate::wrapper::test_plugin::{DROPPED, KeepsExecutor};
+
+    /// The wrapper doesn't query the host before `init()`, so a host without any callbacks is
+    /// enough to create and drop it.
+    #[test]
+    fn an_editor_that_keeps_the_async_executor_does_not_keep_the_wrapper_alive() {
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"test".as_ptr(),
+            vendor: c"test".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0.0.0".as_ptr(),
+            get_extension: None,
+            request_restart: None,
+            request_process: None,
+            request_callback: None,
+        };
+        let wrapper = unsafe { Wrapper::<KeepsExecutor>::new(&host) };
+        let weak = Arc::downgrade(&wrapper);
+        drop(wrapper);
+
+        assert!(weak.upgrade().is_none(), "the wrapper was not dropped");
+        assert!(
+            DROPPED.with(|dropped| dropped.get()),
+            "the plugin was not dropped"
+        );
+    }
+}

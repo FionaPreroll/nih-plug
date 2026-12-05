@@ -19,6 +19,9 @@ state is to list breaking changes.
 * VST3: `setupProcessing()` hands the plugin the process mode the host just set. It stored the
   `BufferConfig` before it read the new mode, so after a host switched to offline processing and
   back, the plugin still thought it was rendering offline.
+* Standalone: the `AsyncExecutor` passed to `Plugin::editor()` holds the wrapper weakly, as in the
+  CLAP and VST3 wrappers. An editor that kept it formed a cycle that kept the plugin and the
+  background thread alive for good.
 
 # nice-plug-egui 0.6.0 and nice-plug-iced 0.5.0
 
