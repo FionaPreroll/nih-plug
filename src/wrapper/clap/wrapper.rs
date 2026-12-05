@@ -701,18 +701,34 @@ impl<P: ClapPlugin> Wrapper<P> {
             .plugin
             .lock()
             .editor(AsyncExecutor {
+                // The editor that keeps this executor is owned by the wrapper, so these closures
+                // may only hold weak references to it. Strong ones would form a cycle: the
+                // wrapper, and with it the plugin and the background thread, would never be
+                // dropped, and a host that then unloads the library would crash.
                 execute_background: Arc::new({
-                    let wrapper = wrapper.clone();
+                    let wrapper = Arc::downgrade(&wrapper);
 
                     move |task| {
+                        let Some(wrapper) = wrapper.upgrade() else {
+                            nih_debug_assert_failure!(
+                                "A background task was posted after the plugin was dropped"
+                            );
+                            return;
+                        };
                         let task_posted = wrapper.schedule_background(Task::PluginTask(task));
                         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
                     }
                 }),
                 execute_gui: Arc::new({
-                    let wrapper = wrapper.clone();
+                    let wrapper = Arc::downgrade(&wrapper);
 
                     move |task| {
+                        let Some(wrapper) = wrapper.upgrade() else {
+                            nih_debug_assert_failure!(
+                                "A GUI task was posted after the plugin was dropped"
+                            );
+                            return;
+                        };
                         let task_posted = wrapper.schedule_gui(Task::PluginTask(task));
                         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
                     }
@@ -3253,5 +3269,141 @@ unsafe fn query_host_extension<T>(
         Some(ClapPtr::new(extension_ptr as *const T))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use clap_sys::host::clap_host;
+    use clap_sys::version::CLAP_VERSION;
+
+    use super::Wrapper;
+    use crate::prelude::*;
+
+    /// Whether [`KeepsExecutor`] was dropped.
+    static DROPPED: AtomicBool = AtomicBool::new(false);
+
+    struct NoParams;
+
+    unsafe impl Params for NoParams {
+        fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
+            Vec::new()
+        }
+
+        fn serialize_fields(&self) -> BTreeMap<String, String> {
+            BTreeMap::new()
+        }
+    }
+
+    /// A plugin whose editor keeps the [`AsyncExecutor`] it was given, as an editor that starts
+    /// background tasks does.
+    struct KeepsExecutor;
+
+    impl Drop for KeepsExecutor {
+        fn drop(&mut self) {
+            DROPPED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Default for KeepsExecutor {
+        fn default() -> Self {
+            Self
+        }
+    }
+
+    struct ExecutorEditor {
+        _executor: AsyncExecutor<KeepsExecutor>,
+    }
+
+    impl Editor for ExecutorEditor {
+        fn spawn(
+            &self,
+            _parent: ParentWindowHandle,
+            _context: Arc<dyn GuiContext>,
+        ) -> Box<dyn Any + Send> {
+            Box::new(())
+        }
+
+        fn size(&self) -> (u32, u32) {
+            (1, 1)
+        }
+
+        fn set_scale_factor(&self, _factor: f32) -> bool {
+            false
+        }
+
+        fn param_value_changed(&self, _id: &str, _normalized_value: f32) {}
+
+        fn param_modulation_changed(&self, _id: &str, _modulation_offset: f32) {}
+
+        fn param_values_changed(&self) {}
+    }
+
+    impl Plugin for KeepsExecutor {
+        const NAME: &'static str = "Keeps Executor";
+        const VENDOR: &'static str = "NIH-plug";
+        const URL: &'static str = "https://github.com/robbert-vdh/nih-plug";
+        const EMAIL: &'static str = "";
+        const VERSION: &'static str = "0.0.0";
+        const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[];
+
+        type SysExMessage = ();
+        type BackgroundTask = ();
+
+        fn params(&self) -> Arc<dyn Params> {
+            Arc::new(NoParams)
+        }
+
+        fn editor(&mut self, async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+            Some(Box::new(ExecutorEditor {
+                _executor: async_executor,
+            }))
+        }
+
+        fn process(
+            &mut self,
+            _buffer: &mut Buffer,
+            _aux: &mut AuxiliaryBuffers,
+            _context: &mut impl ProcessContext<Self>,
+        ) -> ProcessStatus {
+            ProcessStatus::Normal
+        }
+    }
+
+    impl ClapPlugin for KeepsExecutor {
+        const CLAP_ID: &'static str = "com.nih-plug.keeps-executor";
+        const CLAP_DESCRIPTION: Option<&'static str> = None;
+        const CLAP_MANUAL_URL: Option<&'static str> = None;
+        const CLAP_SUPPORT_URL: Option<&'static str> = None;
+        const CLAP_FEATURES: &'static [ClapFeature] = &[];
+    }
+
+    /// The wrapper doesn't query the host before `init()`, so a host without any callbacks is
+    /// enough to create and drop it.
+    #[test]
+    fn an_editor_that_keeps_the_async_executor_does_not_keep_the_wrapper_alive() {
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"test".as_ptr(),
+            vendor: c"test".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0.0.0".as_ptr(),
+            get_extension: None,
+            request_restart: None,
+            request_process: None,
+            request_callback: None,
+        };
+        let wrapper = unsafe { Wrapper::<KeepsExecutor>::new(&host) };
+        let weak = Arc::downgrade(&wrapper);
+        drop(wrapper);
+
+        assert!(weak.upgrade().is_none(), "the wrapper was not dropped");
+        assert!(DROPPED.load(Ordering::SeqCst), "the plugin was not dropped");
     }
 }
