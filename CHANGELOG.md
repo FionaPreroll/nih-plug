@@ -13,6 +13,13 @@ state is to list breaking changes.
 > to crates.io, this changelog has been reset. To see the old changelog, go to
 > https://codeberg.org/RustAudio/nice-plug/src/commit/aefe2eac919aae5ad43f626d0fbd51748c7371ba/CHANGELOG.md
 
+# Unreleased
+
+## Fixed
+* VST3: `setupProcessing()` hands the plugin the process mode the host just set. It stored the
+  `BufferConfig` before it read the new mode, so after a host switched to offline processing and
+  back, the plugin still thought it was rendering offline.
+
 # nice-plug-egui 0.6.0 and nice-plug-iced 0.5.0
 
 ## Breaking Changes
