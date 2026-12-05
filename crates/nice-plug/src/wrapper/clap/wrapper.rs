@@ -41,6 +41,8 @@ use clap_sys::ext::render::{
     CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render,
     clap_plugin_render_mode,
 };
+#[cfg(feature = "editor")]
+use clap_sys::ext::state::clap_host_state;
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
@@ -251,6 +253,10 @@ pub struct Wrapper<P: ClapPlugin> {
 
     host_thread_check: AtomicRefCell<Option<ClapPtr<clap_host_thread_check>>>,
 
+    /// The host's state extension, through which the editor marks the state as changed.
+    #[cfg(feature = "editor")]
+    host_state: AtomicRefCell<Option<ClapPtr<clap_host_state>>>,
+
     clap_plugin_remote_controls: clap_plugin_remote_controls,
     /// The plugin's remote control pages, if it defines any. Filled when initializing the plugin.
     remote_control_pages: Vec<clap_remote_controls_page>,
@@ -315,6 +321,9 @@ pub enum Task<P: Plugin> {
     VoiceInfoChanged,
     /// Tell the host that it should rescan the current parameter values.
     RescanParamValues,
+    /// Tell the host that the plugin's state changed in a way it can't see from the parameters.
+    #[cfg(feature = "editor")]
+    MarkStateDirty,
 }
 
 /// The types of CLAP parameter updates for events.
@@ -477,6 +486,17 @@ impl<P: ClapPlugin> MainThreadExecutor<Task<P>> for Wrapper<P> {
                 None => {
                     #[cfg(debug_assertions)]
                     crate::nice_warn!("Host does not support the parameter extension");
+                }
+            },
+            #[cfg(feature = "editor")]
+            Task::MarkStateDirty => match &*self.host_state.borrow() {
+                Some(host_state) => {
+                    crate::nice_debug_assert!(is_gui_thread);
+                    unsafe_clap_call! { host_state=>mark_dirty(&*self.host_callback) };
+                }
+                None => {
+                    #[cfg(debug_assertions)]
+                    crate::nice_warn!("Host does not support the state extension");
                 }
             },
         };
@@ -710,6 +730,9 @@ impl<P: ClapPlugin> Wrapper<P> {
             output_parameter_events: ArrayQueue::new(OUTPUT_EVENT_QUEUE_CAPACITY),
 
             host_thread_check: AtomicRefCell::new(None),
+
+            #[cfg(feature = "editor")]
+            host_state: AtomicRefCell::new(None),
 
             clap_plugin_remote_controls: clap_plugin_remote_controls {
                 count: Some(Self::ext_remote_controls_count),
@@ -1674,6 +1697,14 @@ impl<P: ClapPlugin> Wrapper<P> {
         unsafe_clap_call! { &*self.host_callback=>request_restart(&*self.host_callback) };
     }
 
+    /// Tell the host, on the main thread, that the plugin's state changed in a way it can't see
+    /// from the parameters.
+    #[cfg(feature = "editor")]
+    pub fn mark_state_dirty(&self) {
+        let task_posted = self.schedule_gui(Task::MarkStateDirty);
+        crate::nice_debug_assert!(task_posted, "The task queue is full, dropping task...");
+    }
+
     unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
         check_null_ptr!(false, plugin, unsafe { (*plugin).plugin_data });
         let wrapper = unsafe { &*((*plugin).plugin_data as *const Self) };
@@ -1692,6 +1723,8 @@ impl<P: ClapPlugin> Wrapper<P> {
                     &wrapper.host_callback,
                     CLAP_EXT_TRACK_INFO,
                 );
+                *wrapper.host_state.borrow_mut() =
+                    query_host_extension::<clap_host_state>(&wrapper.host_callback, CLAP_EXT_STATE);
             }
             *wrapper.host_latency.borrow_mut() =
                 query_host_extension::<clap_host_latency>(&wrapper.host_callback, CLAP_EXT_LATENCY);
