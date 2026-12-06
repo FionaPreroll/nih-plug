@@ -15,6 +15,13 @@ state is to list breaking changes.
 
 # Unreleased
 
+## Added
+* `GuiContext::mark_state_dirty()` and `ParamSetter::mark_state_dirty()` tell the host that the
+  plugin's state changed in a way it can't see from the parameters, e.g. a field annotated with
+  `#[persist = "..."]` that the editor changed, so the host marks the project as modified. CLAP
+  calls `clap_host_state::mark_dirty()`, VST3 `IComponentHandler2::setDirty()`; the standalone
+  wrapper has no host to tell. `GuiContextInner::mark_state_dirty()` does nothing by default.
+
 ## Fixed
 * VST3: `setupProcessing()` hands the plugin the process mode the host just set. It stored the
   `BufferConfig` before it read the new mode, so after a host switched to offline processing and

@@ -92,6 +92,14 @@ impl GuiContext {
     pub fn request_restart(&self) {
         self.inner.request_restart();
     }
+
+    /// Tell the host that the plugin's state changed in a way it can't see from the parameters,
+    /// e.g. a field annotated with `#[persist = "..."]` that the editor changed, so the host marks
+    /// the project as modified and saves the new state. Changes of parameters don't need this.
+    /// Hosts that can't be told ignore it.
+    pub fn mark_state_dirty(&self) {
+        self.inner.mark_state_dirty();
+    }
 }
 
 /// Callbacks the plugin can make when the user interacts with its GUI such as updating parameter
@@ -147,6 +155,10 @@ pub trait GuiContextInner: Send + Sync + 'static {
 
     /// Request the plugin to be restarted.
     fn request_restart(&self);
+
+    /// Tell the host that the plugin's state changed in a way it can't see from the parameters.
+    /// See [`GuiContext::mark_state_dirty()`]. Does nothing by default.
+    fn mark_state_dirty(&self) {}
 }
 
 /// An way to run background tasks from the plugin's GUI, equivalent to the
@@ -275,5 +287,11 @@ impl<'a> ParamSetter<'a> {
     /// the automation gesture has finished.
     pub fn end_set_parameter<P: Param>(&self, param: &P) {
         unsafe { self.raw_context.raw_end_set_parameter(param.as_ptr()) };
+    }
+
+    /// Tell the host that the plugin's state changed in a way it can't see from the parameters,
+    /// e.g. a persisted field the editor changed. See [`GuiContext::mark_state_dirty()`].
+    pub fn mark_state_dirty(&self) {
+        self.raw_context.mark_state_dirty();
     }
 }

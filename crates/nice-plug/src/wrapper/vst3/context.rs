@@ -496,4 +496,8 @@ impl<P: Vst3Plugin + Send> GuiContextInner for WrapperGuiContext<P> {
     fn request_restart(&self) {
         self.inner.upgrade().unwrap().request_restart();
     }
+
+    fn mark_state_dirty(&self) {
+        self.inner.upgrade().unwrap().mark_state_dirty();
+    }
 }

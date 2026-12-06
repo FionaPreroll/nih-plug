@@ -25,6 +25,8 @@ use try_lock::TryLock;
 #[cfg(feature = "editor")]
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait, IEventList, RestartFlags_};
+#[cfg(feature = "editor")]
+use vst3::Steinberg::Vst::{IComponentHandler2, IComponentHandler2Trait};
 use vst3::Steinberg::{kInvalidArgument, kResultOk, tresult};
 use vst3::{ComPtr, ComRef};
 
@@ -195,6 +197,9 @@ pub enum Task<P: Plugin> {
     RequestResize { size: Size, scale_factor: f64 },
     #[cfg(feature = "editor")]
     CallMainThread,
+    /// Tell the host that the plugin's state changed in a way it can't see from the parameters.
+    #[cfg(feature = "editor")]
+    MarkStateDirty,
 }
 
 /// VST3 makes audio processing pretty complicated. In order to support both block splitting for
@@ -652,6 +657,14 @@ impl<P: Vst3Plugin> WrapperInner<P> {
         crate::nice_debug_assert!(task_posted, "The task queue is full, dropping task...");
     }
 
+    /// Tell the host, on the main thread, that the plugin's state changed in a way it can't see
+    /// from the parameters.
+    #[cfg(feature = "editor")]
+    pub fn mark_state_dirty(&self) {
+        let task_posted = self.schedule_gui(Task::MarkStateDirty);
+        crate::nice_debug_assert!(task_posted, "The task queue is full, dropping task...");
+    }
+
     /// Immediately set the plugin state. Returns `false` if the deserialization failed. The plugin
     /// state is set from a couple places, so this function aims to deduplicate that. Includes
     /// `permit_alloc()`s around the deserialization and initialization for the use case where
@@ -757,6 +770,25 @@ impl<P: Vst3Plugin> MainThreadExecutor<Task<P>> for WrapperInner<P> {
                         .host_main_thread_callback(&editor_window.window)
                 }
             }
+            #[cfg(feature = "editor")]
+            Task::MarkStateDirty => match &*self.component_handler.borrow() {
+                Some(handler) => match handler.cast::<IComponentHandler2>() {
+                    Some(handler) => unsafe {
+                        crate::nice_debug_assert!(is_gui_thread);
+                        let result = handler.setDirty(1);
+                        crate::nice_debug_assert_eq!(
+                            result,
+                            kResultOk,
+                            "Failed to mark the state as dirty"
+                        );
+                    },
+                    None => {
+                        #[cfg(debug_assertions)]
+                        crate::nice_warn!("Host does not support IComponentHandler2");
+                    }
+                },
+                None => crate::nice_debug_assert_failure!("Component handler not yet set"),
+            },
         }
     }
 }
