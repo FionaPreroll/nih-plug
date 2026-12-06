@@ -18,7 +18,6 @@ const GRANULAR_DRAG_MULTIPLIER: f32 = 0.0015;
 static DRAG_NORMALIZED_START_VALUE_MEMORY_ID: LazyLock<egui::Id> =
     LazyLock::new(|| egui::Id::unique((file!(), 0)));
 static DRAG_AMOUNT_MEMORY_ID: LazyLock<egui::Id> = LazyLock::new(|| egui::Id::unique((file!(), 1)));
-static IS_DRAGGING_MEMORY_ID: LazyLock<egui::Id> = LazyLock::new(|| egui::Id::unique((file!(), 2)));
 static VALUE_ENTRY_MEMORY_ID: LazyLock<egui::Id> = LazyLock::new(|| egui::Id::unique((file!(), 3)));
 
 /// A slider widget similar to [`egui::widgets::Slider`] that knows about nice-plug parameters ranges
@@ -99,9 +98,10 @@ impl<'a, P: Param> ParamSlider<'a, P> {
         ui.memory(|mem| mem.has_focus(self.keyboard_focus_id.unwrap()))
     }
 
-    fn begin_drag(&self, ui: &Ui) {
+    /// Begins the gesture of a press on the slider, which [`Self::end_gesture()`] ends.
+    fn begin_gesture(&self, ui: &Ui, id: egui::Id) {
         self.setter.begin_set_parameter(self.param);
-        Self::set_is_dragging_memory(ui, true);
+        Self::set_in_gesture_memory(ui, id, true);
     }
 
     fn set_normalized_value(&self, normalized: f32) {
@@ -151,9 +151,10 @@ impl<'a, P: Param> ParamSlider<'a, P> {
         );
     }
 
-    fn end_drag(&self, ui: &Ui) {
+    /// Ends the gesture that [`Self::begin_gesture()`] began.
+    fn end_gesture(&self, ui: &Ui, id: egui::Id) {
         self.setter.end_set_parameter(self.param);
-        Self::set_is_dragging_memory(ui, false);
+        Self::set_in_gesture_memory(ui, id, false);
     }
 
     fn get_drag_normalized_start_value_memory(ui: &Ui) -> f32 {
@@ -179,25 +180,30 @@ impl<'a, P: Param> ParamSlider<'a, P> {
         ui.memory_mut(|mem| mem.data.insert_temp(*DRAG_AMOUNT_MEMORY_ID, amount));
     }
 
-    fn get_is_dragging_memory(ui: &Ui) -> bool {
-        ui.memory(|mem| mem.data.get_temp(*IS_DRAGGING_MEMORY_ID).unwrap_or(false))
+    /// Whether the slider with this ID has begun a gesture that hasn't ended yet. Each slider keeps
+    /// its own, so a gesture of one slider never ends or swallows another's.
+    fn get_in_gesture_memory(ui: &Ui, id: egui::Id) -> bool {
+        ui.memory(|mem| mem.data.get_temp(id.with("in_gesture")).unwrap_or(false))
     }
 
-    fn set_is_dragging_memory(ui: &Ui, is_dragging: bool) {
-        ui.memory_mut(|mem| mem.data.insert_temp(*IS_DRAGGING_MEMORY_ID, is_dragging));
+    fn set_in_gesture_memory(ui: &Ui, id: egui::Id, in_gesture: bool) {
+        ui.memory_mut(|mem| mem.data.insert_temp(id.with("in_gesture"), in_gesture));
     }
 
     fn slider_ui(&mut self, ui: &Ui, response: &mut Response) {
         // Handle user input
         // TODO: Optionally (since it can be annoying) add scrolling behind a builder option
-        if response.is_pointer_button_down_on() {
-            let is_dragging = Self::get_is_dragging_memory(ui);
-            if !is_dragging {
-                // When beginning a drag or dragging normally, reset the memory used to keep track of
-                // our granular drag
-                self.begin_drag(ui);
-                Self::set_drag_amount_memory(ui, 0.0);
-            }
+        //
+        // A press on the slider is one gesture, from the moment the button goes down on it until
+        // it goes up again, whether the press turns out to be a click or a drag: egui reports
+        // `drag_stopped()` only after a drag, so a gesture ended there stayed open after a click,
+        // and the next slider's gesture then ended without having begun.
+        let id = response.id;
+        if response.is_pointer_button_down_on() && !Self::get_in_gesture_memory(ui, id) {
+            // When beginning a drag or dragging normally, reset the memory used to keep track of
+            // our granular drag
+            self.begin_gesture(ui, id);
+            Self::set_drag_amount_memory(ui, 0.0);
         }
         if let Some(click_pos) = response.interact_pointer_pos() {
             if ui.input(|i| i.modifiers.command) {
@@ -223,11 +229,16 @@ impl<'a, P: Param> ParamSlider<'a, P> {
             }
         }
         if response.double_clicked() {
+            // Comes when the second click's button goes up, so it resets within that gesture, or
+            // in a gesture of its own if the press began elsewhere.
+            if !Self::get_in_gesture_memory(ui, id) {
+                self.begin_gesture(ui, id);
+            }
             self.reset_param();
             response.mark_changed();
         }
-        if response.drag_stopped() {
-            self.end_drag(ui);
+        if !response.is_pointer_button_down_on() && Self::get_in_gesture_memory(ui, id) {
+            self.end_gesture(ui, id);
         }
 
         // And finally draw the thing
@@ -282,10 +293,10 @@ impl<'a, P: Param> ParamSlider<'a, P> {
                 // Cancel when pressing escape
                 ui.memory_mut(|mem| mem.surrender_focus(keyboard_focus_id));
             } else if ui.input(|i| i.key_pressed(Key::Enter)) {
-                // And try to set the value by string when pressing enter
-                self.begin_drag(ui);
+                // And try to set the value by string when pressing enter, as one gesture
+                self.setter.begin_set_parameter(self.param);
                 self.set_from_string(&value_entry);
-                self.end_drag(ui);
+                self.setter.end_set_parameter(self.param);
 
                 ui.memory_mut(|mem| mem.surrender_focus(keyboard_focus_id));
             }
@@ -373,5 +384,230 @@ impl<P: Param> Widget for ParamSlider<'_, P> {
             response
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use nice_plug_core::context::PluginApi;
+    use nice_plug_core::context::gui::{GuiContext, GuiContextInner};
+    use nice_plug_core::params::internals::ParamPtr;
+    use nice_plug_core::params::range::FloatRange;
+    use nice_plug_core::params::{FloatParam, Param};
+    use nice_plug_core::plugin::PluginState;
+    use parking_lot::Mutex;
+
+    use super::ParamSlider;
+
+    /// What the slider tells the host, in order: `+` for a begun gesture, `-` for an ended one,
+    /// `=` for a set value, each with the parameter's index.
+    #[derive(Default)]
+    struct Host {
+        params: Vec<ParamPtr>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Host {
+        fn note(&self, kind: char, param: ParamPtr) {
+            let index = self.params.iter().position(|p| *p == param).unwrap();
+            self.calls.lock().push(format!("{kind}{index}"));
+        }
+
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.lock())
+        }
+    }
+
+    impl GuiContextInner for Host {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Vst3
+        }
+
+        unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
+            self.note('+', param);
+        }
+
+        unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, _normalized: f32) {
+            self.note('=', param);
+        }
+
+        unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+            self.note('-', param);
+        }
+
+        fn get_state(&self) -> PluginState {
+            unimplemented!()
+        }
+
+        fn set_state(&self, _state: PluginState) {}
+
+        fn request_restart(&self) {}
+    }
+
+    /// Two sliders, one above the other, in a window that frames are run in with input.
+    struct Window {
+        ctx: egui::Context,
+        /// Boxed, so the pointers the host knows them by stay where they are.
+        params: Box<[FloatParam; 2]>,
+        host: Arc<Host>,
+        context: GuiContext,
+        /// The rects of the sliders, from the last frame.
+        rects: [Rect; 2],
+        time: f64,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let params = Box::new([0, 1].map(|i| {
+                FloatParam::new(
+                    format!("p{i}"),
+                    0.5,
+                    FloatRange::Linear { min: 0.0, max: 1.0 },
+                )
+            }));
+            let host = Arc::new(Host {
+                params: params.iter().map(Param::as_ptr).collect(),
+                calls: Mutex::default(),
+            });
+            let context = GuiContext::new(host.clone());
+            let mut window = Self {
+                ctx: egui::Context::default(),
+                params,
+                host,
+                context,
+                rects: [Rect::NOTHING; 2],
+                time: 0.0,
+            };
+            window.frame(vec![]);
+            window.host.take();
+            window
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                time: Some(self.time),
+                events,
+                ..RawInput::default()
+            };
+            let setter = self.context.param_setter();
+            let mut rects = [Rect::NOTHING; 2];
+            let mut output = self.ctx.run_ui(input, |ui| {
+                for (param, rect) in self.params.iter().zip(&mut rects) {
+                    *rect = ui
+                        .add(ParamSlider::for_param(param, &setter).without_value())
+                        .rect;
+                }
+            });
+            // No painter here takes the textures.
+            output.textures_delta.clear();
+            self.rects = rects;
+        }
+
+        /// Where to press on a slider, a quarter of its width from the left.
+        fn at(&self, slider: usize) -> Pos2 {
+            let rect = self.rects[slider];
+            Pos2::new(rect.left() + rect.width() * 0.25, rect.center().y)
+        }
+
+        fn button(pos: Pos2, pressed: bool) -> Event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }
+        }
+
+        fn click(&mut self, slider: usize) {
+            let pos = self.at(slider);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![Self::button(pos, true)]);
+            self.frame(vec![Self::button(pos, false)]);
+            self.frame(vec![]);
+        }
+
+        fn drag(&mut self, slider: usize) {
+            let pos = self.at(slider);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![Self::button(pos, true)]);
+            for step in 1..=3 {
+                self.frame(vec![Event::PointerMoved(
+                    pos + vec2(15.0 * step as f32, 0.0),
+                )]);
+            }
+            let end = pos + vec2(45.0, 0.0);
+            self.frame(vec![Self::button(end, false)]);
+            self.frame(vec![]);
+        }
+
+        /// The gestures the calls form: each begin must be followed by its end before the next
+        /// begin, with only values of the same parameter in between.
+        fn assert_paired(&self) -> Vec<String> {
+            let calls = self.host.take();
+            let mut open: Option<char> = None;
+            for call in &calls {
+                let (kind, index) = call.split_at(1);
+                let index = index.chars().next().unwrap();
+                match (kind, open) {
+                    ("+", None) => open = Some(index),
+                    ("=", Some(o)) | ("-", Some(o)) if o == index => {
+                        if kind == "-" {
+                            open = None;
+                        }
+                    }
+                    _ => panic!("unpaired gesture in {calls:?}"),
+                }
+            }
+            assert_eq!(open, None, "gesture left open in {calls:?}");
+            calls
+        }
+    }
+
+    #[test]
+    fn a_click_is_one_gesture() {
+        let mut window = Window::new();
+        window.click(0);
+        let calls = window.assert_paired();
+        assert_eq!(calls.first().map(String::as_str), Some("+0"));
+        assert_eq!(calls.last().map(String::as_str), Some("-0"));
+    }
+
+    #[test]
+    fn a_drag_is_one_gesture() {
+        let mut window = Window::new();
+        window.drag(1);
+        let calls = window.assert_paired();
+        assert_eq!(calls.iter().filter(|c| *c == "+1").count(), 1);
+        assert_eq!(calls.iter().filter(|c| *c == "-1").count(), 1);
+    }
+
+    #[test]
+    fn gestures_of_two_sliders_stay_apart() {
+        let mut window = Window::new();
+        window.click(0);
+        window.drag(1);
+        window.click(1);
+        window.drag(0);
+        let calls = window.assert_paired();
+        assert_eq!(calls.iter().filter(|c| c.starts_with('+')).count(), 4);
+    }
+
+    #[test]
+    fn a_double_click_resets_within_a_gesture() {
+        let mut window = Window::new();
+        let pos = window.at(0);
+        window.frame(vec![Event::PointerMoved(pos)]);
+        window.frame(vec![Window::button(pos, true)]);
+        window.frame(vec![Window::button(pos, false)]);
+        window.frame(vec![Window::button(pos, true)]);
+        window.frame(vec![Window::button(pos, false)]);
+        window.frame(vec![]);
+        let calls = window.assert_paired();
+        assert_eq!(calls.iter().filter(|c| *c == "+0").count(), 2);
     }
 }
