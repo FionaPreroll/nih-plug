@@ -29,6 +29,11 @@ state is to list breaking changes.
 * Standalone: the `AsyncExecutor` passed to `Plugin::editor()` holds the wrapper weakly, as in the
   CLAP and VST3 wrappers. An editor that kept it formed a cycle that kept the plugin and the
   background thread alive for good.
+* egui: `ParamSlider` makes each press on it one gesture, from the button going down to it going
+  up, whether a click or a drag. It ended a gesture only after a drag, and remembered one gesture
+  for all sliders: a click left its gesture open, the next slider's drag then ended a gesture it
+  never began, and the next begin came while the first was still open. Bitwig logs these as "Sent
+  end parameter edit without a begin" and "Sent nested begin parameter edits".
 
 # nice-plug-egui 0.6.0 and nice-plug-iced 0.5.0
 
