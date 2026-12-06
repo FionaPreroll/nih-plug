@@ -47,7 +47,9 @@ pub fn hash_param_id(id: &str) -> u32 {
 
 /// The equivalent of the `strlcpy()` C function. Copy `src` to `dest` as a null-terminated
 /// C-string. If `dest` does not have enough capacity, add a null terminator at the end to prevent
-/// buffer overflows.
+/// buffer overflows. A string that doesn't fit is cut at the last whole character that does, so
+/// `dest` always holds valid UTF-8: hosts may reject or choke on a character cut in half, e.g. an
+/// arrow (three bytes) at the end of a long parameter value.
 pub fn strlcpy(dest: &mut [c_char], src: &str) {
     if dest.is_empty() {
         return;
@@ -58,8 +60,11 @@ pub fn strlcpy(dest: &mut [c_char], src: &str) {
     //       anything.
     let src_bytes_signed: &[c_char] = unsafe { &*(src_bytes as *const [u8] as *const [c_char]) };
 
-    // Make sure there's always room for a null terminator
-    let copy_len = cmp::min(dest.len() - 1, src.len());
+    // Make sure there's always room for a null terminator, and never cut a character in half
+    let mut copy_len = cmp::min(dest.len() - 1, src.len());
+    while !src.is_char_boundary(copy_len) {
+        copy_len -= 1;
+    }
     dest[..copy_len].copy_from_slice(&src_bytes_signed[..copy_len]);
     dest[copy_len] = 0;
 }
@@ -318,5 +323,43 @@ mod miri {
             unsafe { CStr::from_ptr(dest.as_ptr()) }.to_str(),
             Ok("Hello")
         );
+    }
+}
+
+#[cfg(test)]
+mod strlcpy_tests {
+    use std::ffi::{CStr, c_char};
+
+    use super::strlcpy;
+
+    fn copy(src: &str, size: usize) -> String {
+        let mut dest: Vec<c_char> = vec![1; size];
+        strlcpy(&mut dest, src);
+        let bytes: Vec<u8> = dest.iter().map(|c| *c as u8).collect();
+        CStr::from_bytes_until_nul(&bytes)
+            .unwrap()
+            .to_str()
+            .expect("valid UTF-8")
+            .to_owned()
+    }
+
+    #[test]
+    fn copies_what_fits() {
+        assert_eq!(copy("Reverb", 64), "Reverb");
+        assert_eq!(copy("Reverb", 7), "Reverb");
+        assert_eq!(copy("Reverb", 4), "Rev");
+        assert_eq!(copy("Reverb", 1), "");
+    }
+
+    #[test]
+    fn never_cuts_a_character_in_half() {
+        // The arrow takes the bytes 5 to 7, after "Hall ".
+        let text = "Hall \u{2192} Chorus";
+        assert_eq!(copy(text, 7), "Hall ");
+        assert_eq!(copy(text, 8), "Hall ");
+        assert_eq!(copy(text, 9), "Hall \u{2192}");
+        for size in 1..=text.len() + 1 {
+            assert!(text.starts_with(&copy(text, size)));
+        }
     }
 }
