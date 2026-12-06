@@ -1,5 +1,6 @@
 # The fork's CI on GitHub, after .woodpecker/test.yaml, which upstream runs on Codeberg: the tests
 # on Linux, macOS and Windows, the build without the editor, a bundle, Clippy and the docs.
+# The repository keeps no Cargo.lock, as a library: each run takes the newest compatible versions.
 name: Test
 on:
   push:
@@ -41,9 +42,9 @@ jobs:
             libxcursor-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
       # The crates with tests; nice-plug-egui's run its widgets in a headless egui context.
       - name: Run the tests
-        run: cargo test --locked --profile ci -p nice-plug -p nice-plug-core -p nice-plug-egui
+        run: cargo test --profile ci -p nice-plug -p nice-plug-core -p nice-plug-egui
       - name: Build without the editor feature
-        run: cargo build --locked --profile ci --package midi_inverter
+        run: cargo build --profile ci --package midi_inverter
       # Bundles a plugin and a standalone target, which also builds the core crates and the
       # common OpenGL support.
       - name: Bundle a plugin
@@ -73,7 +74,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: >-
-          cargo clippy --locked --profile ci --workspace --no-deps
+          cargo clippy --profile ci --workspace --no-deps
           --exclude byo_gui_softbuffer --exclude byo_gui_wgpu
           --exclude gain_egui --exclude gain_iced
           --exclude nice-plug-egui --exclude nice-plug-iced
@@ -82,7 +83,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
-          cargo doc --locked --profile ci --workspace --no-deps
+          cargo doc --profile ci --workspace --no-deps
           --exclude byo_gui_softbuffer --exclude byo_gui_wgpu
           --exclude gain_egui --exclude gain_iced
           --exclude nice-plug-egui --exclude nice-plug-iced
