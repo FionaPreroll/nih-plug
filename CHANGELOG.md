@@ -34,6 +34,8 @@ state is to list breaking changes.
   for all sliders: a click left its gesture open, the next slider's drag then ended a gesture it
   never began, and the next begin came while the first was still open. Bitwig logs these as "Sent
   end parameter edit without a begin" and "Sent nested begin parameter edits".
+* CLAP: texts the plugin hands the host in fixed buffers, e.g. a parameter's value, are cut at the
+  last whole character that fits, never in the middle of one, so they stay valid UTF-8.
 
 # nice-plug-egui 0.6.0 and nice-plug-iced 0.5.0
 
